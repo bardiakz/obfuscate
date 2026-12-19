@@ -1,3 +1,14 @@
+## 1.2.0
+
+**Added**
+- `BinaryObfuscationMethod` interface, `NibbleBinaryAdapter`, and `VersionedBinaryObfuscationMethod` (strict runtime `ArgumentError` dispatch, `Map.unmodifiable`, no version guessing).
+- `PositionalSlotCodec` — binary-native 1-byte-to-1-word positional slot codec supporting flat compaction (`"{0}"`, 1.0 word/byte) and N-slot grammatical clause templates (e.g. English SVO or Persian SOV), with strict fail-loud decoding and `estimateOutputWordCount()`.
+- `SlotNormalization` (including `english` and `persian` presets), `SlotTemplate`, `SlotPoolDefinition` (append-only revisions and retired-word `poolAliases`), `SlotSeed` (`obfslot:v<ver>:<poolId>:r<rev>:<b64url>`), `validateSlotProfile()`, and `validateSlotPool()`.
+- Platform-stable internal RFC 8439 ChaCha20 PRNG and partial Fisher-Yates sampler (not exported from `package:obfuscate/obfuscate.dart`), verified bit-identical across Dart VM, `dart2js`, and `dart2wasm`.
+
+**Changed**
+- Extracted shared Unicode combining/zero-width range checks into an internal helper reused by `map_validator.dart` and `slot_validator.dart` (no behavior change to `validateMap()`).
+
 ## 1.1.0
 - Switched license from MIT to Apache License, Version 2.0. (Versions `1.0.1` and earlier remain MIT.)
 
