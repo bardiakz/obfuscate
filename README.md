@@ -35,3 +35,7 @@ final tokens = TokenSubstitutionCodec({'h': 'house', 'e': 'energy'});
 ```
 
 Upgrading from an earlier version? The old `Obfuscate.obfuscateBase64()`-style static methods still work — deprecated, not removed, no code changes needed. See `CHANGELOG.md`.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Versions `1.0.1` and earlier were released under the MIT License.
