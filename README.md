@@ -52,7 +52,25 @@ final phrase = slotCodec.obfuscateBytes(Uint8List.fromList([1, 2, 3, 4]));
 final restored = slotCodec.deobfuscateBytes(phrase);
 ```
 
-Compaction vs. `NibbleCodec` + `TokenSubstitutionCodec` (2.0 words/byte): `"{0}"` uses **1.0 word/byte**; per full 4-byte clause, `"The {0}, {1} {2} the {3}."` uses **1.5 words/byte** and `"{0} {1} {2} و {3} را آورد."` uses **1.75 words/byte** (partial trailing clauses can be slightly higher, e.g. 1 byte in the English template emits 2 words). This package stays pure-engine and ships no bundled wordlists; obfuscation provides no confidentiality or integrity/MAC guarantees.
+Compaction vs. `NibbleCodec` + `TokenSubstitutionCodec` (2.0 words/byte) depends on the template you define (see below). This package stays pure-engine and ships no bundled wordlists; obfuscation provides no confidentiality or integrity/MAC guarantees.
+
+## Positional Slot Templates
+
+Templates are **not** fixed or hardcoded — pass any pattern string to `SlotTemplate.parse(...)` with as many slots, filler words, or whatever language you want.
+
+| Example template | Slots | Total words per full clause | Words per byte |
+|---|---:|---:|---:|
+| `"{0}"` | 1 | 1 | **1.0** |
+| `"{0} and {1}"` | 2 | 3 | **1.5** |
+| `"The {0}, {1} {2} the {3}."` | 4 | 6 | **1.5** |
+| `"{0} {1} {2} و {3} را آورد."` | 4 | 7 | **1.75** |
+
+Rules when writing a template:
+- Placeholders must start at `{0}`, count up with no gaps (`{0}`, `{1}`, `{2}`, …), and each appear once.
+- Put at least one space (or newline/tab) between slots — `"{0}, {1}"` works, `"{0},{1}"` is rejected.
+- Only boundary punctuation (like `,`, `.`, `(`, `)`) may touch a slot directly — `"({0})"` works, `"The{0}"` is rejected.
+- Supply one word list (`>= 256` unique words) per slot in your template.
+- If the input byte count isn't a multiple of your slot count, the final clause stops right after the last byte's word (no unfinished ending filler words or trailing punctuation). This can make very short inputs slightly higher than the full-clause ratio (e.g. 1 byte with `"The {0}, {1} {2} the {3}."` outputs 2 words).
 
 Upgrading from an earlier version? The old `Obfuscate.obfuscateBase64()`-style static methods still work — deprecated, not removed, no code changes needed. See `CHANGELOG.md`.
 

@@ -1,3 +1,6 @@
+## 1.2.1
+- Documentation: clarified in `README.md` that positional slot templates are custom (not fixed presets), added a template rules & ratio table, and documented partial trailing clause behavior.
+
 ## 1.2.0
 
 **Added**
