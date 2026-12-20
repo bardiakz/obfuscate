@@ -39,7 +39,8 @@ void main(List<String> arguments) {
     ..addOption('output', abbr: 'o', help: 'Output file (or use stdout)')
     ..addFlag(
       'token',
-      help: 'Treat --key mapping as a TokenSubstitutionCodec (1 char -> '
+      help:
+          'Treat --key mapping as a TokenSubstitutionCodec (1 char -> '
           'word) instead of SubstitutionCodec (1 char -> 1 char)',
     )
     ..addFlag('strict', help: 'Throw on unmapped characters (custom method)')
