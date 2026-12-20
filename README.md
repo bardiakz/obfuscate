@@ -72,6 +72,29 @@ Rules when writing a template:
 - Supply one word list (`>= 256` unique words) per slot in your template.
 - If the input byte count isn't a multiple of your slot count, the final clause stops right after the last byte's word (no unfinished ending filler words or trailing punctuation). This can make very short inputs slightly higher than the full-clause ratio (e.g. 1 byte with `"The {0}, {1} {2} the {3}."` outputs 2 words).
 
+To avoid repeating the same sentence structure on long messages, rotate across multiple templates sharing the same slot count (clause `c` uses `templates[c % templates.length]`):
+
+```dart
+final pool = SlotPoolDefinition.multiTemplate(
+  id: 'en',
+  templates: [
+    SlotTemplate.parse('The {0}, {1} {2} the {3}.'),
+    SlotTemplate.parse('{0} {1} then {2} {3}.'),
+  ],
+  normalization: SlotNormalization.english,
+  pools: [slot0Words, slot1Words, slot2Words, slot3Words],
+  revisionLengths: {
+    1: [slot0Words.length, slot1Words.length, slot2Words.length, slot3Words.length],
+  },
+);
+
+final seed = SlotSeed.parse(SlotSeed.generate(pool: pool).encode());
+final slotCodec = PositionalSlotCodec.fromSeed(seed: seed, pool: pool);
+
+// Or wrap explicit 256-word slots directly with PositionalSlotCodec.multiTemplate(...)
+// and dispatch across versions with VersionedBinaryObfuscationMethod.
+```
+
 Upgrading from an earlier version? The old `Obfuscate.obfuscateBase64()`-style static methods still work — deprecated, not removed, no code changes needed. See `CHANGELOG.md`.
 
 ## License

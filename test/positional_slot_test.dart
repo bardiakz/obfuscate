@@ -209,6 +209,33 @@ void main() {
             142,
           ]),
         );
+
+        final indices256 = sampleUniqueIndices(
+          poolLength: 256,
+          prng: ChaCha20Prng.forSlot(seed16: seed, poolId: 'en', slotIndex: 2),
+          count: 256,
+        );
+        expect(
+          indices256.sublist(0, 16),
+          equals(const [
+            152,
+            209,
+            85,
+            121,
+            199,
+            204,
+            224,
+            136,
+            79,
+            195,
+            43,
+            6,
+            27,
+            194,
+            160,
+            186,
+          ]),
+        );
       },
     );
 
@@ -995,6 +1022,311 @@ void main() {
           methods: {'v1': v1},
         );
         expect(() => noLegacy.deobfuscateLegacyBytes('x'), throwsStateError);
+      },
+    );
+  });
+
+  group('Rotating multi-template support', () {
+    const multiLengths = [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      10,
+      12,
+      13,
+      16,
+      17,
+      25,
+      64,
+      256,
+    ];
+
+    test(
+      'English rotating templates with differing glue counts round-trip and match exact word counts',
+      () {
+        final t0 = SlotTemplate.parse('The {0}, {1} {2} the {3}.'); // 6 words
+        final t1 = SlotTemplate.parse('A {0} {1} near {2} and {3}.'); // 7 words
+        final t2 = SlotTemplate.parse('{0} {1} {2} {3}.'); // 4 words
+        final codec = PositionalSlotCodec.multiTemplate(
+          slots: [for (var s = 0; s < 4; s++) buildEnglishFixtureWords(s)],
+          templates: [t0, t1, t2],
+          normalization: SlotNormalization.english,
+        );
+
+        expect(codec.template, equals(t0));
+        expect(codec.templates, equals([t0, t1, t2]));
+
+        for (final len in multiLengths) {
+          final input = _patternBytes(len);
+          final encoded = codec.obfuscateBytes(input);
+          final expected = codec.estimateOutputWordCount(len);
+          if (len == 0) {
+            expect(encoded, isEmpty);
+            expect(expected, equals(0));
+          } else {
+            expect(encoded.split(' ').length, equals(expected));
+          }
+          expect(codec.deobfuscateBytes(encoded), equals(input));
+        }
+
+        // Large byteLength uses O(templates.length + slotCount) math.
+        // 1_000_000 bytes = 250_000 full clauses.
+        // 250_000 = 83_333 * 3 + 1 -> 83_333 * (6 + 7 + 4) + 6 = 1_416_667.
+        expect(codec.estimateOutputWordCount(1000000), equals(1416667));
+      },
+    );
+
+    test(
+      'Persian rotating templates with differing glue counts round-trip',
+      () {
+        final t0 = SlotTemplate.parse('{0} {1} {2} و {3} را آورد.'); // 7 words
+        final t1 = SlotTemplate.parse('این {0} {1} {2} {3} است.'); // 6 words
+        final t2 = SlotTemplate.parse('{0} {1} در {2} با {3} ماند.'); // 7 words
+        final codec = PositionalSlotCodec.multiTemplate(
+          slots: [for (var s = 0; s < 4; s++) buildPersianFixtureWords(s)],
+          templates: [t0, t1, t2],
+          normalization: SlotNormalization.persian,
+        );
+
+        for (final len in multiLengths) {
+          final input = _patternBytes(len);
+          final encoded = codec.obfuscateBytes(input);
+          final expected = codec.estimateOutputWordCount(len);
+          if (len == 0) {
+            expect(encoded, isEmpty);
+          } else {
+            expect(encoded.split(' ').length, equals(expected));
+          }
+          expect(codec.deobfuscateBytes(encoded), equals(input));
+        }
+      },
+    );
+
+    test(
+      'fails loud with clause index on swapped clauses, truncated trailing glue, and dangling glue',
+      () {
+        final t0 = SlotTemplate.parse('The {0}, {1} {2} the {3}.');
+        final t1 = SlotTemplate.parse('{0} {1} {2} and {3} end.');
+        final codec = PositionalSlotCodec.multiTemplate(
+          slots: [for (var s = 0; s < 4; s++) buildEnglishFixtureWords(s)],
+          templates: [t0, t1],
+          normalization: SlotNormalization.english,
+        );
+
+        final clause0 = codec.obfuscateBytes(Uint8List.fromList([0, 1, 2, 3]));
+        final clause1Full = codec.obfuscateBytes(
+          Uint8List.fromList([0, 1, 2, 3, 4, 5, 6, 7]),
+        );
+        final clause1Only = clause1Full.substring(clause0.length + 1);
+
+        // Swapped clause order (clause 1 before clause 0).
+        expect(
+          () => codec.deobfuscateBytes('$clause1Only $clause0'),
+          throwsA(
+            isA<DecodingException>().having(
+              (e) => e.message,
+              'message',
+              contains('clause 0'),
+            ),
+          ),
+        );
+
+        // Truncated trailing glue on clause 1 ("end." removed).
+        final truncatedTrailing = clause1Full.substring(
+          0,
+          clause1Full.length - ' end.'.length,
+        );
+        expect(
+          () => codec.deobfuscateBytes(truncatedTrailing),
+          throwsA(
+            isA<DecodingException>().having(
+              (e) => e.message,
+              'message',
+              contains('clause 1'),
+            ),
+          ),
+        );
+
+        // Dangling glue on template t > 0 ("and" with no slot 3 word).
+        final w = [for (var s = 0; s < 4; s++) buildEnglishFixtureWords(s)[s]];
+        expect(
+          () => codec.deobfuscateBytes('$clause0 ${w[0]} ${w[1]} ${w[2]} and'),
+          throwsA(
+            isA<DecodingException>().having(
+              (e) => e.message,
+              'message',
+              contains('clause 1'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'validates empty templates, slotCount mismatch, per-template checks, duplicates, and immutability',
+      () {
+        final slots = [for (var s = 0; s < 2; s++) buildEnglishFixtureWords(s)];
+        final t0 = SlotTemplate.parse('{0} {1}');
+        final t1 = SlotTemplate.parse('And {0} {1}.');
+        final t3Slot = SlotTemplate.parse('{0} {1} {2}');
+
+        // Empty templates (must not throw StateError).
+        final emptyProfile = validateSlotProfileTemplates(
+          slots: slots,
+          templates: const [],
+        );
+        expect(emptyProfile.isValid, isFalse);
+
+        final emptyPool = validateSlotPoolTemplates(
+          id: 'en',
+          templates: const [],
+          normalization: SlotNormalization.english,
+          pools: slots,
+          revisionLengths: {
+            1: [256, 256],
+          },
+        );
+        expect(emptyPool.isValid, isFalse);
+
+        // Mismatched slotCount on template 1.
+        final mismatch = validateSlotProfileTemplates(
+          slots: slots,
+          templates: [t0, t3Slot],
+        );
+        expect(mismatch.isValid, isFalse);
+        expect(mismatch.errors.join('\n'), contains('Template 1'));
+
+        // Template 1 fails capitalizeClauseStart + lowercase: false.
+        final badCap = validateSlotProfileTemplates(
+          slots: slots,
+          templates: [
+            t0,
+            SlotTemplate.parse('{0} {1}', capitalizeClauseStart: true),
+          ],
+          normalization: const SlotNormalization(lowercase: false),
+        );
+        expect(badCap.isValid, isFalse);
+        expect(badCap.errors.join('\n'), contains('Template 1'));
+
+        // Template 1 fails attached punctuation + stripBoundaryPunctuation: false.
+        final badPunc = validateSlotProfileTemplates(
+          slots: slots,
+          templates: [t0, t1],
+          normalization: const SlotNormalization(
+            stripBoundaryPunctuation: false,
+          ),
+        );
+        expect(badPunc.isValid, isFalse);
+        expect(badPunc.errors.join('\n'), contains('Template 1'));
+
+        // Template 1 fails empty normalized glue.
+        final badGlue = validateSlotProfileTemplates(
+          slots: slots,
+          templates: [t0, SlotTemplate.parse('{0} , {1}')],
+          normalization: SlotNormalization.english,
+        );
+        expect(badGlue.isValid, isFalse);
+        expect(badGlue.errors.join('\n'), contains('Template 1'));
+
+        // Intentional duplicate templates allowed for weighting.
+        final weighted = [t0, t1, t0];
+        final codec = PositionalSlotCodec.multiTemplate(
+          slots: slots,
+          templates: weighted,
+          normalization: SlotNormalization.english,
+        );
+        expect(codec.templates.length, equals(3));
+
+        // Mutating caller's templates list has no effect.
+        weighted.add(t1);
+        expect(codec.templates.length, equals(3));
+        expect(() => codec.templates.add(t1), throwsUnsupportedError);
+      },
+    );
+
+    test(
+      'fromSeed works with SlotPoolDefinition.multiTemplate, r1/r2 evolution, and aliases',
+      () {
+        final t0 = SlotTemplate.parse('The {0} {1}.');
+        final t1 = SlotTemplate.parse('{0} and {1} end.');
+        final words0 = buildEnglishFixtureWords(0, count: 400);
+        final words1 = buildEnglishFixtureWords(1, count: 400);
+
+        final rawTemplates = [t0, t1];
+        final poolR1 = SlotPoolDefinition.multiTemplate(
+          id: 'en',
+          templates: rawTemplates,
+          normalization: SlotNormalization.english,
+          pools: [words0, words1],
+          revisionLengths: {
+            1: [300, 300],
+          },
+        );
+        rawTemplates.clear();
+        expect(poolR1.template, equals(t0));
+        expect(poolR1.templates, equals([t0, t1]));
+        expect(() => poolR1.templates.add(t0), throwsUnsupportedError);
+
+        final seedR1 = SlotSeed.generate(
+          pool: poolR1,
+          secureRandom: Random(99),
+        );
+        final codecR1 = PositionalSlotCodec.fromSeed(
+          seed: seedR1,
+          pool: poolR1,
+        );
+        expect(codecR1.templates, equals([t0, t1]));
+
+        final payload = _patternBytes(9);
+        final encodedR1 = codecR1.obfuscateBytes(payload);
+        expect(codecR1.deobfuscateBytes(encodedR1), equals(payload));
+
+        // Replace a word used in byte 0 of slot 0 and add r2.
+        final oldWord = codecR1.slots[0][0];
+        final oldIdx = words0.indexOf(oldWord);
+        final words0Aliased = List<String>.from(words0)..[oldIdx] = 'newword';
+        final poolR2 = SlotPoolDefinition.multiTemplate(
+          id: 'en',
+          templates: [t0, t1],
+          normalization: SlotNormalization.english,
+          pools: [words0Aliased, words1],
+          revisionLengths: {
+            1: [300, 300],
+            2: [400, 400],
+          },
+          poolAliases: [
+            {oldWord: oldIdx},
+            const {},
+          ],
+        );
+
+        final codecR1Aliased = PositionalSlotCodec.fromSeed(
+          seed: seedR1,
+          pool: poolR2,
+        );
+        expect(codecR1Aliased.deobfuscateBytes(encodedR1), equals(payload));
+        expect(codecR1Aliased.obfuscateBytes(payload), contains('newword'));
+
+        final seedR2 = SlotSeed(
+          codecVersion: 1,
+          poolId: 'en',
+          poolRevision: 2,
+          seedBytes: seedR1.seedBytes,
+        );
+        final codecR2 = PositionalSlotCodec.fromSeed(
+          seed: seedR2,
+          pool: poolR2,
+        );
+        expect(codecR2.slots, isNot(equals(codecR1.slots)));
+        expect(
+          codecR2.deobfuscateBytes(codecR2.obfuscateBytes(payload)),
+          equals(payload),
+        );
       },
     );
   });

@@ -32,8 +32,10 @@
 /// - [BinaryObfuscationMethod], [NibbleBinaryAdapter],
 ///   [VersionedBinaryObfuscationMethod], [PositionalSlotCodec],
 ///   [SlotTemplate], [SlotNormalization], [SlotPoolDefinition],
-///   [SlotSeed], [validateSlotProfile], [validateSlotPool]: binary-native
-///   positional slot obfuscation and explicit version dispatch.
+///   [SlotSeed], [validateSlotProfile], [validateSlotProfileTemplates],
+///   [validateSlotPool], [validateSlotPoolTemplates]: binary-native
+///   positional slot obfuscation (single- or rotating multi-template) and
+///   explicit version dispatch.
 ///
 /// NOTE: Everything in this package provides obfuscation only — NOT
 /// confidentiality, encryption, or integrity/MAC guarantees.

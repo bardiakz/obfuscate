@@ -39,24 +39,33 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
   static final RegExp _whitespace = RegExp(r'\s+');
 
   final List<List<String>> slots;
-  final SlotTemplate template;
+  final List<SlotTemplate> templates;
   final SlotNormalization normalization;
   final List<String> warnings;
   final List<Map<String, int>> _reverseSlots;
-  final List<List<String>> _normalizedGlue;
+  final List<List<List<String>>> _normalizedGlueByTemplate;
+  final List<int> _fullClauseWordCounts;
+  final int _cycleWordCount;
+
+  /// Primary (first) template in [templates].
+  SlotTemplate get template => templates.first;
 
   PositionalSlotCodec._({
     required this.slots,
-    required this.template,
+    required this.templates,
     required this.normalization,
     required this.warnings,
     required List<Map<String, int>> reverseSlots,
-    required List<List<String>> normalizedGlue,
+    required List<List<List<String>>> normalizedGlueByTemplate,
+    required List<int> fullClauseWordCounts,
+    required int cycleWordCount,
   }) : _reverseSlots = reverseSlots,
-       _normalizedGlue = normalizedGlue;
+       _normalizedGlueByTemplate = normalizedGlueByTemplate,
+       _fullClauseWordCounts = fullClauseWordCounts,
+       _cycleWordCount = cycleWordCount;
 
-  /// Validates and builds a [PositionalSlotCodec] from explicit
-  /// 256-word slot tables.
+  /// Validates and builds a single-template [PositionalSlotCodec] from
+  /// explicit 256-word slot tables.
   ///
   /// Throws [InvalidMapException] if [validateSlotProfile] reports errors.
   factory PositionalSlotCodec({
@@ -64,10 +73,27 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
     required SlotTemplate template,
     SlotNormalization normalization = const SlotNormalization(),
     List<Map<String, int>>? deprecatedAliases,
+  }) => PositionalSlotCodec.multiTemplate(
+    slots: slots,
+    templates: [template],
+    normalization: normalization,
+    deprecatedAliases: deprecatedAliases,
+  );
+
+  /// Validates and builds a [PositionalSlotCodec] that rotates across
+  /// [templates] clause by clause (`templates[clauseIndex % templates.length]`).
+  ///
+  /// Throws [InvalidMapException] if [validateSlotProfileTemplates] reports
+  /// errors.
+  factory PositionalSlotCodec.multiTemplate({
+    required List<List<String>> slots,
+    required List<SlotTemplate> templates,
+    SlotNormalization normalization = const SlotNormalization(),
+    List<Map<String, int>>? deprecatedAliases,
   }) {
-    final result = validateSlotProfile(
+    final result = validateSlotProfileTemplates(
       slots: slots,
-      template: template,
+      templates: templates,
       normalization: normalization,
       deprecatedAliases: deprecatedAliases,
     );
@@ -77,6 +103,8 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
       );
     }
 
+    final frozenTemplates = List<SlotTemplate>.unmodifiable(templates);
+    final slotCount = frozenTemplates.first.slotCount;
     final frozenSlots = List<List<String>>.unmodifiable([
       for (final slot in slots) List<String>.unmodifiable(slot),
     ]);
@@ -99,25 +127,43 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
       reverseSlots.add(Map<String, int>.unmodifiable(reverse));
     }
 
-    final normalizedGlue = List<List<String>>.unmodifiable([
-      for (final group in template.glueWords)
-        List<String>.unmodifiable([
-          for (final g in group) normalization.normalizeToken(g),
+    final normalizedGlueByTemplate = List<List<List<String>>>.unmodifiable([
+      for (final t in frozenTemplates)
+        List<List<String>>.unmodifiable([
+          for (final group in t.glueWords)
+            List<String>.unmodifiable([
+              for (final g in group) normalization.normalizeToken(g),
+            ]),
         ]),
     ]);
 
+    final fullClauseCounts = <int>[];
+    var cycleWordCount = 0;
+    for (final t in frozenTemplates) {
+      var glueCount = 0;
+      for (final group in t.glueWords) {
+        glueCount += group.length;
+      }
+      final count = slotCount + glueCount;
+      fullClauseCounts.add(count);
+      cycleWordCount += count;
+    }
+
     return PositionalSlotCodec._(
       slots: frozenSlots,
-      template: template,
+      templates: frozenTemplates,
       normalization: normalization,
       warnings: List<String>.unmodifiable(result.warnings),
       reverseSlots: List<Map<String, int>>.unmodifiable(reverseSlots),
-      normalizedGlue: normalizedGlue,
+      normalizedGlueByTemplate: normalizedGlueByTemplate,
+      fullClauseWordCounts: List<int>.unmodifiable(fullClauseCounts),
+      cycleWordCount: cycleWordCount,
     );
   }
 
   /// Deterministically derives a [PositionalSlotCodec] from [seed] and
-  /// an append-only [pool].
+  /// an append-only [pool] (supporting both single-template and
+  /// multi-template pools).
   ///
   /// Throws [ObfuscationException] if `seed.codecVersion != 1`,
   /// `seed.poolId != pool.id`, or `seed.poolRevision` is not defined in
@@ -180,9 +226,9 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
       deprecatedAliases.add(slotAliases);
     }
 
-    return PositionalSlotCodec(
+    return PositionalSlotCodec.multiTemplate(
       slots: slots,
-      template: pool.template,
+      templates: pool.templates,
       normalization: pool.normalization,
       deprecatedAliases: deprecatedAliases,
     );
@@ -190,7 +236,7 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
 
   /// Returns the exact number of whitespace-delimited words (glue words
   /// plus slot words, excluding attached punctuation) emitted for
-  /// [byteLength] input bytes.
+  /// [byteLength] input bytes, in O(`templates.length + slotCount`) time.
   ///
   /// Throws [ArgumentError] if [byteLength] is negative.
   int estimateOutputWordCount(int byteLength) {
@@ -203,20 +249,22 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
     }
     if (byteLength == 0) return 0;
 
-    final slotCount = template.slotCount;
+    final slotCount = templates.first.slotCount;
+    final templateCount = templates.length;
     final fullClauses = byteLength ~/ slotCount;
     final remainder = byteLength % slotCount;
+    final fullCycles = fullClauses ~/ templateCount;
+    final extraFull = fullClauses % templateCount;
 
-    var gluePerFullClause = 0;
-    for (final group in template.glueWords) {
-      gluePerFullClause += group.length;
+    var words = fullCycles * _cycleWordCount;
+    for (var t = 0; t < extraFull; t++) {
+      words += _fullClauseWordCounts[t];
     }
-
-    var words = fullClauses * (slotCount + gluePerFullClause);
     if (remainder > 0) {
+      final active = templates[fullClauses % templateCount];
       words += remainder;
       for (var s = 0; s < remainder; s++) {
-        words += template.glueWords[s].length;
+        words += active.glueWords[s].length;
       }
     }
     return words;
@@ -226,18 +274,21 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
   String obfuscateBytes(Uint8List input) {
     if (input.isEmpty) return '';
 
-    final slotCount = template.slotCount;
+    final slotCount = templates.first.slotCount;
+    final templateCount = templates.length;
     final tokens = <String>[];
 
     for (var i = 0; i < input.length; i++) {
+      final clauseIndex = i ~/ slotCount;
       final slotIdx = i % slotCount;
+      final active = templates[clauseIndex % templateCount];
       final clauseStartTokenIdx = tokens.length;
 
-      final leadingGlue = template.glueWords[slotIdx];
+      final leadingGlue = active.glueWords[slotIdx];
       tokens.addAll(leadingGlue);
 
       var word = slots[slotIdx][input[i]];
-      if (template.capitalizeClauseStart && slotIdx == 0) {
+      if (active.capitalizeClauseStart && slotIdx == 0) {
         if (leadingGlue.isNotEmpty) {
           tokens[clauseStartTokenIdx] = _capitalizeFirstRune(
             tokens[clauseStartTokenIdx],
@@ -247,16 +298,16 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
         }
       }
 
-      final prefix = template.prefixPunctuation[slotIdx];
+      final prefix = active.prefixPunctuation[slotIdx];
       final emitSuffix =
           (slotIdx < slotCount - 1 && i < input.length - 1) ||
           slotIdx == slotCount - 1;
-      final suffix = emitSuffix ? template.suffixPunctuation[slotIdx] : '';
+      final suffix = emitSuffix ? active.suffixPunctuation[slotIdx] : '';
 
       tokens.add('$prefix$word$suffix');
 
       if (slotIdx == slotCount - 1) {
-        tokens.addAll(template.glueWords[slotCount]);
+        tokens.addAll(active.glueWords[slotCount]);
       }
     }
 
@@ -275,29 +326,36 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
     }
 
     final tokens = cleaned.split(_whitespace);
-    final slotCount = template.slotCount;
+    final slotCount = templates.first.slotCount;
+    final templateCount = templates.length;
     final output = <int>[];
     var cursor = 0;
+    var clauseIndex = 0;
 
     while (cursor < tokens.length) {
+      final normalizedGlue =
+          _normalizedGlueByTemplate[clauseIndex % templateCount];
+
       for (var slotIdx = 0; slotIdx < slotCount; slotIdx++) {
         if (slotIdx > 0 && cursor >= tokens.length) {
           return Uint8List.fromList(output);
         }
 
-        for (final expectedGlue in _normalizedGlue[slotIdx]) {
+        for (final expectedGlue in normalizedGlue[slotIdx]) {
           if (cursor >= tokens.length) {
             throw DecodingException(
-              'Unexpected end of input at token $cursor: expected glue token '
-              '"$expectedGlue" before slot $slotIdx.',
+              'Unexpected end of input in clause $clauseIndex at token '
+              '$cursor: expected glue token "$expectedGlue" before slot '
+              '$slotIdx.',
             );
           }
           final rawGlue = tokens[cursor];
           final actualGlue = normalization.normalizeToken(rawGlue);
           if (actualGlue != expectedGlue) {
             throw DecodingException(
-              'Expected glue token "$expectedGlue" before slot $slotIdx at '
-              'token $cursor, got "$rawGlue" (normalized: "$actualGlue").',
+              'Expected glue token "$expectedGlue" before slot $slotIdx in '
+              'clause $clauseIndex at token $cursor, got "$rawGlue" '
+              '(normalized: "$actualGlue").',
             );
           }
           cursor++;
@@ -305,8 +363,8 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
 
         if (cursor >= tokens.length) {
           throw DecodingException(
-            'Unexpected end of input at token $cursor: dangling glue before '
-            'slot $slotIdx.',
+            'Unexpected end of input in clause $clauseIndex at token $cursor: '
+            'dangling glue before slot $slotIdx.',
           );
         }
 
@@ -316,7 +374,7 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
         if (byte == null) {
           throw DecodingException(
             'Unknown token "$rawWord" (normalized: "$normalizedWord") for '
-            'slot $slotIdx at token $cursor.',
+            'slot $slotIdx in clause $clauseIndex at token $cursor.',
           );
         }
         output.add(byte);
@@ -324,23 +382,26 @@ final class PositionalSlotCodec implements BinaryObfuscationMethod {
       }
 
       // Full clause completed: trailing clause glue is strictly required.
-      for (final expectedGlue in _normalizedGlue[slotCount]) {
+      for (final expectedGlue in normalizedGlue[slotCount]) {
         if (cursor >= tokens.length) {
           throw DecodingException(
-            'Truncated trailing clause glue at token $cursor: expected '
-            '"$expectedGlue".',
+            'Truncated trailing clause glue in clause $clauseIndex at token '
+            '$cursor: expected "$expectedGlue".',
           );
         }
         final rawGlue = tokens[cursor];
         final actualGlue = normalization.normalizeToken(rawGlue);
         if (actualGlue != expectedGlue) {
           throw DecodingException(
-            'Expected trailing glue token "$expectedGlue" at token $cursor, '
-            'got "$rawGlue" (normalized: "$actualGlue").',
+            'Expected trailing glue token "$expectedGlue" in clause '
+            '$clauseIndex at token $cursor, got "$rawGlue" '
+            '(normalized: "$actualGlue").',
           );
         }
         cursor++;
       }
+
+      clauseIndex++;
     }
 
     return Uint8List.fromList(output);

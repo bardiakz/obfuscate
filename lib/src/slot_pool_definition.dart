@@ -28,16 +28,19 @@ import 'slot_validator.dart';
 /// [poolAliases].
 final class SlotPoolDefinition {
   final String id;
-  final SlotTemplate template;
+  final List<SlotTemplate> templates;
   final SlotNormalization normalization;
   final List<List<String>> pools;
   final Map<int, List<int>> revisionLengths;
   final List<Map<String, int>> poolAliases;
   final List<String> warnings;
 
+  /// Primary (first) template in [templates].
+  SlotTemplate get template => templates.first;
+
   SlotPoolDefinition._({
     required this.id,
-    required this.template,
+    required this.templates,
     required this.normalization,
     required this.pools,
     required this.revisionLengths,
@@ -45,7 +48,8 @@ final class SlotPoolDefinition {
     required this.warnings,
   });
 
-  /// Validates and constructs an immutable [SlotPoolDefinition].
+  /// Validates and constructs an immutable single-template
+  /// [SlotPoolDefinition].
   ///
   /// Throws [InvalidMapException] if [validateSlotPool] reports errors.
   factory SlotPoolDefinition({
@@ -55,10 +59,31 @@ final class SlotPoolDefinition {
     required List<List<String>> pools,
     required Map<int, List<int>> revisionLengths,
     List<Map<String, int>>? poolAliases,
+  }) => SlotPoolDefinition.multiTemplate(
+    id: id,
+    templates: [template],
+    normalization: normalization,
+    pools: pools,
+    revisionLengths: revisionLengths,
+    poolAliases: poolAliases,
+  );
+
+  /// Validates and constructs an immutable [SlotPoolDefinition] that rotates
+  /// across [templates] clause by clause.
+  ///
+  /// Throws [InvalidMapException] if [validateSlotPoolTemplates] reports
+  /// errors.
+  factory SlotPoolDefinition.multiTemplate({
+    required String id,
+    required List<SlotTemplate> templates,
+    required SlotNormalization normalization,
+    required List<List<String>> pools,
+    required Map<int, List<int>> revisionLengths,
+    List<Map<String, int>>? poolAliases,
   }) {
-    final result = validateSlotPool(
+    final result = validateSlotPoolTemplates(
       id: id,
-      template: template,
+      templates: templates,
       normalization: normalization,
       pools: pools,
       revisionLengths: revisionLengths,
@@ -70,6 +95,8 @@ final class SlotPoolDefinition {
       );
     }
 
+    final frozenTemplates = List<SlotTemplate>.unmodifiable(templates);
+    final slotCount = frozenTemplates.first.slotCount;
     final frozenPools = List<List<String>>.unmodifiable([
       for (final pool in pools) List<String>.unmodifiable(pool),
     ]);
@@ -80,15 +107,12 @@ final class SlotPoolDefinition {
     final frozenAliases = List<Map<String, int>>.unmodifiable(
       poolAliases != null
           ? [for (final map in poolAliases) Map<String, int>.unmodifiable(map)]
-          : [
-              for (var i = 0; i < template.slotCount; i++)
-                const <String, int>{},
-            ],
+          : [for (var i = 0; i < slotCount; i++) const <String, int>{}],
     );
 
     return SlotPoolDefinition._(
       id: id,
-      template: template,
+      templates: frozenTemplates,
       normalization: normalization,
       pools: frozenPools,
       revisionLengths: frozenRevisions,

@@ -27,15 +27,35 @@ MapValidationResult validateSlotProfile({
   required SlotTemplate template,
   required SlotNormalization normalization,
   List<Map<String, int>>? deprecatedAliases,
+}) => validateSlotProfileTemplates(
+  slots: slots,
+  templates: [template],
+  normalization: normalization,
+  deprecatedAliases: deprecatedAliases,
+);
+
+/// Validates a concrete 256-word-per-slot profile across one or more
+/// rotating [templates] before constructing a
+/// [PositionalSlotCodec.multiTemplate]. Never throws; inspect
+/// [MapValidationResult.isValid].
+MapValidationResult validateSlotProfileTemplates({
+  required List<List<String>> slots,
+  required List<SlotTemplate> templates,
+  SlotNormalization normalization = const SlotNormalization(),
+  List<Map<String, int>>? deprecatedAliases,
 }) {
   final errors = <String>[];
   final warnings = <String>[];
 
-  _validateTemplateAndNormalization(template, normalization, errors);
+  final expectedSlotCount = _validateTemplatesAndNormalization(
+    templates,
+    normalization,
+    errors,
+  );
 
-  if (slots.length != template.slotCount) {
+  if (expectedSlotCount != null && slots.length != expectedSlotCount) {
     errors.add(
-      'Slot count mismatch: template expects ${template.slotCount} slot(s), '
+      'Slot count mismatch: templates expect $expectedSlotCount slot(s), '
       'got ${slots.length}.',
     );
   }
@@ -75,7 +95,7 @@ MapValidationResult validateSlotProfile({
         seen[normalized] = i;
       }
 
-      if (s < template.slotCount) {
+      if (expectedSlotCount != null && s < expectedSlotCount) {
         wordToSlots.putIfAbsent(normalized, () => <int>{}).add(s);
       }
     }
@@ -87,7 +107,7 @@ MapValidationResult validateSlotProfile({
   if (deprecatedAliases != null) {
     _validateAliases(
       aliases: deprecatedAliases,
-      expectedSlotCount: template.slotCount,
+      expectedSlotCount: expectedSlotCount ?? slots.length,
       maxIndexForSlot: (s) => 255,
       activeBySlot: activeBySlot,
       normalization: normalization,
@@ -109,6 +129,26 @@ MapValidationResult validateSlotPool({
   required List<List<String>> pools,
   required Map<int, List<int>> revisionLengths,
   List<Map<String, int>>? poolAliases,
+}) => validateSlotPoolTemplates(
+  id: id,
+  templates: [template],
+  normalization: normalization,
+  pools: pools,
+  revisionLengths: revisionLengths,
+  poolAliases: poolAliases,
+);
+
+/// Validates raw append-only pool definition inputs across one or more
+/// rotating [templates] before constructing a
+/// [SlotPoolDefinition.multiTemplate]. Never throws; inspect
+/// [MapValidationResult.isValid].
+MapValidationResult validateSlotPoolTemplates({
+  required String id,
+  required List<SlotTemplate> templates,
+  required SlotNormalization normalization,
+  required List<List<String>> pools,
+  required Map<int, List<int>> revisionLengths,
+  List<Map<String, int>>? poolAliases,
 }) {
   final errors = <String>[];
   final warnings = <String>[];
@@ -117,11 +157,15 @@ MapValidationResult validateSlotPool({
     errors.add('Invalid pool id "$id": must match ^[a-z0-9_-]{1,8}\$.');
   }
 
-  _validateTemplateAndNormalization(template, normalization, errors);
+  final expectedSlotCount = _validateTemplatesAndNormalization(
+    templates,
+    normalization,
+    errors,
+  );
 
-  if (pools.length != template.slotCount) {
+  if (expectedSlotCount != null && pools.length != expectedSlotCount) {
     errors.add(
-      'Pool slot count mismatch: template expects ${template.slotCount} '
+      'Pool slot count mismatch: templates expect $expectedSlotCount '
       'slot(s), got ${pools.length}.',
     );
   }
@@ -161,7 +205,7 @@ MapValidationResult validateSlotPool({
         seen[normalized] = i;
       }
 
-      if (s < template.slotCount) {
+      if (expectedSlotCount != null && s < expectedSlotCount) {
         wordToSlots.putIfAbsent(normalized, () => <int>{}).add(s);
       }
     }
@@ -182,9 +226,9 @@ MapValidationResult validateSlotPool({
         errors.add('Revision number must be >= 1 (got $rev).');
       }
       final lengths = revisionLengths[rev]!;
-      if (lengths.length != template.slotCount) {
+      if (expectedSlotCount != null && lengths.length != expectedSlotCount) {
         errors.add(
-          'Revision $rev length list must have ${template.slotCount} '
+          'Revision $rev length list must have $expectedSlotCount '
           'entry/entries (got ${lengths.length}).',
         );
         continue;
@@ -201,7 +245,9 @@ MapValidationResult validateSlotPool({
             '(${pools[s].length}).',
           );
         }
-        if (prevLengths != null && len < prevLengths[s]) {
+        if (prevLengths != null &&
+            s < prevLengths.length &&
+            len < prevLengths[s]) {
           errors.add(
             'Revision $rev slot $s length ($len) decreases from revision '
             '$prevRevision (${prevLengths[s]}); pools must be append-only.',
@@ -217,7 +263,7 @@ MapValidationResult validateSlotPool({
   if (poolAliases != null) {
     _validateAliases(
       aliases: poolAliases,
-      expectedSlotCount: template.slotCount,
+      expectedSlotCount: expectedSlotCount ?? pools.length,
       maxIndexForSlot: (s) => s < pools.length ? pools[s].length - 1 : -1,
       activeBySlot: activeBySlot,
       normalization: normalization,
@@ -230,37 +276,55 @@ MapValidationResult validateSlotPool({
   return MapValidationResult(errors, warnings);
 }
 
-void _validateTemplateAndNormalization(
-  SlotTemplate template,
+int? _validateTemplatesAndNormalization(
+  List<SlotTemplate> templates,
   SlotNormalization normalization,
   List<String> errors,
 ) {
-  if (template.capitalizeClauseStart && !normalization.lowercase) {
-    errors.add(
-      'Template uses capitalizeClauseStart: true, which requires '
-      'normalization.lowercase: true to preserve round-trip decoding.',
-    );
+  if (templates.isEmpty) {
+    errors.add('templates must not be empty.');
+    return null;
   }
 
-  if (template.hasAttachedPunctuation &&
-      !normalization.stripBoundaryPunctuation) {
-    errors.add(
-      'Template contains attached prefix/suffix punctuation, which requires '
-      'normalization.stripBoundaryPunctuation: true to preserve round-trip '
-      'decoding.',
-    );
-  }
+  final expectedSlotCount = templates.first.slotCount;
+  for (var t = 0; t < templates.length; t++) {
+    final template = templates[t];
+    if (template.slotCount != expectedSlotCount) {
+      errors.add(
+        'Template $t slotCount (${template.slotCount}) does not match '
+        'template 0 slotCount ($expectedSlotCount).',
+      );
+    }
 
-  for (var k = 0; k < template.glueWords.length; k++) {
-    for (final glue in template.glueWords[k]) {
-      if (normalization.normalizeToken(glue).isEmpty) {
-        errors.add(
-          'Template glue token "$glue" at segment $k normalizes to an empty '
-          'string under the configured SlotNormalization.',
-        );
+    if (template.capitalizeClauseStart && !normalization.lowercase) {
+      errors.add(
+        'Template $t uses capitalizeClauseStart: true, which requires '
+        'normalization.lowercase: true to preserve round-trip decoding.',
+      );
+    }
+
+    if (template.hasAttachedPunctuation &&
+        !normalization.stripBoundaryPunctuation) {
+      errors.add(
+        'Template $t contains attached prefix/suffix punctuation, which '
+        'requires normalization.stripBoundaryPunctuation: true to preserve '
+        'round-trip decoding.',
+      );
+    }
+
+    for (var k = 0; k < template.glueWords.length; k++) {
+      for (final glue in template.glueWords[k]) {
+        if (normalization.normalizeToken(glue).isEmpty) {
+          errors.add(
+            'Template $t glue token "$glue" at segment $k normalizes to an '
+            'empty string under the configured SlotNormalization.',
+          );
+        }
       }
     }
   }
+
+  return expectedSlotCount;
 }
 
 void _validateWordToken({

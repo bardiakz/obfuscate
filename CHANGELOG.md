@@ -1,3 +1,13 @@
+## 1.3.0
+
+**Added**
+- Rotating multi-template support across `PositionalSlotCodec` and `SlotPoolDefinition`:
+  - `SlotPoolDefinition.multiTemplate` and `PositionalSlotCodec.multiTemplate`, plus a `templates` getter (keeping single-template constructors and `template => templates.first` backward-compatible).
+  - `PositionalSlotCodec.fromSeed` now uses `pool.templates` automatically, rotating clauses via `templates[clauseIndex % templates.length]`.
+  - `validateSlotProfileTemplates()` and `validateSlotPoolTemplates()` (existing `validateSlotProfile()` / `validateSlotPool()` now delegate to them).
+  - `estimateOutputWordCount()` now runs in O(`templates.length + slotCount`) time using precomputed clause/cycle counts.
+  - `DecodingException` messages from `PositionalSlotCodec.deobfuscateBytes()` now include `clauseIndex`.
+
 ## 1.2.1
 - Documentation: clarified in `README.md` that positional slot templates are custom (not fixed presets), added a template rules & ratio table, and documented partial trailing clause behavior.
 
